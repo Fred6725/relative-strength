@@ -110,6 +110,23 @@ def safe_info(ticker, field):
     except (KeyError, TypeError):
         return None
 
+def high_52wk(candles, days=252):
+    """52-week high from the same (split/dividend-adjusted) candles as the price.
+
+    The cached fiftyTwoWeekHigh in ticker_info.json is refreshed weekly and is
+    not adjusted the same way as the yfinance candles, so after a split or a
+    new high it can sit far from the price (values of +12000% were seen).
+    """
+    try:
+        highs = [
+            c["high"] if c.get("high") is not None else c.get("close")
+            for c in candles[-days:]
+        ]
+        highs = [h for h in highs if h is not None]
+        return max(highs) if highs else None
+    except Exception:
+        return None
+
 def pct_from_52wk_high(price, high):
     """% distance from 52-week high. Negative = below high."""
     try:
@@ -202,8 +219,8 @@ def rankings():
                     mktcap = safe_info(ticker, "marketCap")
                     flt    = safe_info(ticker, "floatShares")
                     short  = safe_info(ticker, "shortPercentOfFloat")
-                    wk52h  = safe_info(ticker, "fiftyTwoWeekHigh")  # kept for pct calc only
-                    pct52h = pct_from_52wk_high(price, wk52h)
+                    wk52h  = high_52wk(candles)
+                    pct52h = pct_from_52wk_high(closes[-1], wk52h)
 
                     ranks.append(len(ranks) + 1)
                     rows.append((

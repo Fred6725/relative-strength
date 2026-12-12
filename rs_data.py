@@ -398,7 +398,8 @@ def load_ticker_info(ticker, info_dict):
             result["marketCap"]        = _safe_float(fi, "marketCap")
             result["fiftyTwoWeekHigh"] = _safe_float(fi, "yearHigh")
             result["fiftyTwoWeekLow"]  = _safe_float(fi, "yearLow")
-            result["floatShares"]      = _safe_float(fi, "shares")
+            # NB: fast_info "shares" is shares OUTSTANDING, not the float —
+            # floatShares is read from .info below.
         except Exception:
             pass
 
@@ -407,10 +408,10 @@ def load_ticker_info(ticker, info_dict):
             info_obj = t.info
             result["industry"]            = get_info_from_dict(info_obj, "industry")
             result["sector"]              = get_info_from_dict(info_obj, "sector")
-            result["shortPercentOfFloat"] = (
-                _safe_float(info_obj, "shortPercentOfFloat") or
-                _safe_float(info_obj, "shortRatio")
-            )
+            result["floatShares"]         = _safe_float(info_obj, "floatShares")
+            # shortRatio is days-to-cover, not a share of the float: leave the
+            # field empty rather than mixing two units in one column.
+            result["shortPercentOfFloat"] = _safe_float(info_obj, "shortPercentOfFloat")
             result["revenueGrowth"] = _safe_float(info_obj, "revenueGrowth")
             # marketCap fallback si fast_info n'a rien retourné
             if result["marketCap"] is None:
