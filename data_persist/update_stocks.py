@@ -64,7 +64,8 @@ def fetch_ticker_info(symbol, max_retries=3):
                 result["marketCap"]        = safe_float(fi, "marketCap")
                 result["fiftyTwoWeekHigh"] = safe_float(fi, "yearHigh")
                 result["fiftyTwoWeekLow"]  = safe_float(fi, "yearLow")
-                result["floatShares"]      = safe_float(fi, "shares")
+                # NB: fast_info "shares" is shares OUTSTANDING, not the float —
+                # floatShares is read from .info below.
             except Exception:
                 pass
 
@@ -75,10 +76,10 @@ def fetch_ticker_info(symbol, max_retries=3):
                     raise ValueError("Empty info")
                 result["industry"]            = info.get("industry") or "n/a"
                 result["sector"]              = info.get("sector")   or "n/a"
-                result["shortPercentOfFloat"] = (
-                    safe_float(info, "shortPercentOfFloat") or
-                    safe_float(info, "shortRatio")
-                )
+                result["floatShares"]         = safe_float(info, "floatShares")
+                # shortRatio is days-to-cover, not a share of the float: leave the
+                # field empty rather than mixing two units in one column.
+                result["shortPercentOfFloat"] = safe_float(info, "shortPercentOfFloat")
                 result["revenueGrowth"]       = safe_float(info, "revenueGrowth")
                 result["exchange"]            = exchange_from_yfinance(info.get("exchange", ""))
                 if result["marketCap"] is None:
