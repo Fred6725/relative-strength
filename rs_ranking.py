@@ -68,30 +68,52 @@ if not os.path.exists('output'):
 
 # ── RS calculation ────────────────────────────────────────────────────────────
 
-def relative_strength(closes: pd.Series, closes_ref: pd.Series):
-    rs_stock = strength(closes)
-    rs_ref = strength(closes_ref)
+QUARTER = int(252 / 4)  # trading days per quarter
+
+def closes_by_date(candles) -> pd.Series:
+    """Closes indexed by the candle's date, so two tickers can be lined up."""
+    return pd.Series(
+        [c["close"] for c in candles],
+        index=pd.to_datetime([c["datetime"] for c in candles], unit="s"),
+    )
+
+def relative_strength(closes: pd.Series, closes_ref: pd.Series, end=None):
+    """RS of a stock against the reference, both measured over the SAME dates.
+
+    `closes` and `closes_ref` are indexed by date (closes_by_date). Quarter windows
+    start at the reference's n*63-th close from the end, as before; when the stock's
+    history is shorter, both start at the stock's first close instead. A stock
+    with a missing day uses its last close before the window start.
+    `end`: only data up to this date (the 1M/3M/6M-ago values).
+    """
+    if end is not None:
+        closes = closes[closes.index <= end]
+        closes_ref = closes_ref[closes_ref.index <= end]
+    starts = quarter_starts(closes, closes_ref)
+    rs_stock = strength(closes, starts)
+    rs_ref = strength(closes_ref, starts)
     rs = (1 + rs_stock) / (1 + rs_ref) * 100
     rs = int(rs * 100) / 100
     return rs
 
-def strength(closes: pd.Series):
+def quarter_starts(closes: pd.Series, closes_ref: pd.Series):
+    """Start date of the 1-, 2-, 3- and 4-quarter windows (empty if there is no data)."""
+    try:
+        first = closes.index[0]
+        return [
+            max(closes_ref.index[-min(len(closes_ref), n * QUARTER)], first)
+            for n in (1, 2, 3, 4)
+        ]
+    except IndexError:
+        return []
+
+def strength(closes: pd.Series, starts):
     """Yearly performance, most recent quarter weighted double."""
     try:
-        q1 = quarters_perf(closes, 1)
-        q2 = quarters_perf(closes, 2)
-        q3 = quarters_perf(closes, 3)
-        q4 = quarters_perf(closes, 4)
+        q1, q2, q3, q4 = (closes.iloc[-1] / closes.asof(s) - 1 for s in starts)
         return 0.4 * q1 + 0.2 * q2 + 0.2 * q3 + 0.2 * q4
-    except:
+    except Exception:
         return 0
-
-def quarters_perf(closes: pd.Series, n):
-    length = min(len(closes), n * int(252 / 4))
-    prices = closes.tail(length)
-    pct_chg = prices.pct_change().dropna()
-    perf_cum = (pct_chg + 1).cumprod() - 1
-    return perf_cum.tail(1).item()
 
 # ── Market data helpers ───────────────────────────────────────────────────────
 
@@ -147,6 +169,7 @@ def rankings():
     ind_ranks = []
     stock_rs = {}
     ref = price_data[REFERENCE_TICKER]
+    csr = closes_by_date(ref["candles"])
 
     for ticker in price_data:
         if not cfg("SP500") and price_data[ticker].get("universe") == "S&P 500":
@@ -160,7 +183,6 @@ def rankings():
         try:
             candles    = price_data[ticker]["candles"]
             closes     = [c["close"] for c in candles]
-            closes_ref = [c["close"] for c in ref["candles"]]
 
             industry = (
                 TICKER_INFO_DICT[ticker]["info"]["industry"]
@@ -180,13 +202,14 @@ def rankings():
                 continue
 
             if len(closes) >= 6 * 20:
-                cs  = pd.Series(closes)
-                csr = pd.Series(closes_ref)
+                cs   = closes_by_date(candles)
                 rs   = relative_strength(cs, csr)
                 m    = 20
-                rs1m = relative_strength(cs.head(-1 * m), csr.head(-1 * m))
-                rs3m = relative_strength(cs.head(-3 * m), csr.head(-3 * m))
-                rs6m = relative_strength(cs.head(-6 * m), csr.head(-6 * m))
+                # 1/3/6 months ago = the reference's date m, 3m, 6m sessions back,
+                # applied to both series (no longer m candles off each one separately)
+                rs1m = relative_strength(cs, csr, end=csr.index[-1 - 1 * m])
+                rs3m = relative_strength(cs, csr, end=csr.index[-1 - 3 * m])
+                rs6m = relative_strength(cs, csr, end=csr.index[-1 - 6 * m])
 
                 if rs < 590:
                     # Price from last candle (most reliable — from our own data)
