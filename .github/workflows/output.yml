@@ -97,3 +97,8 @@ jobs:
           git push
         # This push triggers check_data.yaml in seed_fred6725_rs_rating
         # which runs validation and creates a PR → upload_data.yaml sends to TradingView
+
+      - name: Ping healthcheck
+        run: curl -fsS -m 10 --retry 3 "$HC_PING_URL"
+        env:
+          HC_PING_URL: ${{ secrets.HC_PING_URL }}
