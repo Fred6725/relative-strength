@@ -94,6 +94,9 @@ YFINANCE_EXCHANGE_MAP = {
 
 # Batch size for yfinance bulk downloads — 100 is a sweet spot (speed vs reliability)
 BATCH_SIZE = 100
+# Tickers that came back empty are retried once, in smaller batches, after a pause
+RETRY_BATCH_SIZE = 25
+RETRY_PAUSE_S = 30
 
 # ── Ticker list retrieval ────────────────────────────────────────────────────
 
@@ -294,6 +297,7 @@ def get_tickers_from_nasdaq(tickers):
     # Columns: Nasdaq Traded | Symbol | Security Name | Listing Exchange | Market Category |
     #          ETF | Round Lot Size | Test Issue | Financial Status | ...
     ticker_col = 1
+    name_col = 2
     etf_col = 5
     exchange_col = 3
     test_col = 7
@@ -304,7 +308,12 @@ def get_tickers_from_nasdaq(tickers):
         if len(values) <= max(ticker_col, etf_col, exchange_col, test_col):
             continue
         ticker = values[ticker_col].strip()
-        if (re.match(r'^[A-Z]+$', ticker)
+        # Plain symbols, plus share classes written with a dot (BRK.B, BF.B, HEI.A ...).
+        # Other dotted suffixes are warrants (.W), units (.U) and rights (.R); the one
+        # warrant listed with a class-like suffix (NE.A) is caught by its name.
+        is_symbol = re.match(r'^[A-Z]+(\.[A-C])?$', ticker)
+        is_warrant = "warrant" in values[name_col].lower()
+        if (is_symbol and not is_warrant
                 and values[etf_col].strip() == "N"
                 and values[test_col].strip() == "N"):
             sec = {
@@ -553,6 +562,7 @@ def load_prices_from_yahoo(securities, info={}):
         batches.append(batch_securities)
 
     total_batches = len(batches)
+    first_pass_batches = total_batches
     global_start = time.time()
     batch_times = []
 
@@ -577,9 +587,10 @@ def load_prices_from_yahoo(securities, info={}):
                 ignore_tz=True,
             )
         except Exception as e:
+            # No `continue`: fall through with no data so the batch is recorded as
+            # failed and the retry pass below still gets queued.
             print(f"Batch {batch_idx + 1} failed: {e}")
-            failed_tickers.extend(original_tickers)
-            continue
+            df = None
 
         # Parse the downloaded DataFrame into per-ticker candle lists
         candles_by_ticker = parse_batch_download(df, batch_tickers)
@@ -645,12 +656,36 @@ def load_prices_from_yahoo(securities, info={}):
             write_price_history_file(tickers_dict)
             write_ticker_info_file(TICKER_INFO_DICT)
 
+        # One retry pass. A rate-limited request loses its whole batch of 100, and
+        # every ticker missing from a run shifts everyone else's percentile. When
+        # the first pass ends, queue the tickers that came back empty again in
+        # smaller batches (appending to `batches` extends this same loop).
+        if batch_idx == first_pass_batches - 1:
+            retry = [s for s in ordered if s["ticker"] not in tickers_dict]
+            if retry:
+                print(f"\n↻ Retrying {len(retry)} tickers in batches of {RETRY_BATCH_SIZE} after {RETRY_PAUSE_S}s...")
+                sleep(RETRY_PAUSE_S)
+                for i in range(0, len(retry), RETRY_BATCH_SIZE):
+                    batches.append(retry[i:i + RETRY_BATCH_SIZE])
+                total_batches = len(batches)
+
     # Final save
     write_price_history_file(tickers_dict)
     write_ticker_info_file(TICKER_INFO_DICT)
 
     total_time = time.time() - global_start
     print(f"\n✓ Done: {len(tickers_dict)} tickers downloaded in {int(total_time // 60)}m {int(total_time % 60)}s")
+
+    # Without the reference every RS value is undefined: stop here with a clear
+    # message instead of a KeyError later in rs_ranking.
+    if ref_ticker not in tickers_dict:
+        raise RuntimeError(
+            f"Reference ticker {ref_ticker} could not be downloaded (after one retry) — "
+            "no rankings can be computed for this run."
+        )
+
+    # Tickers that failed in the first pass but came back in the retry are not failures.
+    failed_tickers = [t for t in failed_tickers if t not in tickers_dict]
     if failed_tickers:
         unique_failed = list(dict.fromkeys(failed_tickers))  # deduplicate
         print(f"✗ {len(unique_failed)} tickers had no data (likely delisted): {unique_failed[:20]}{'...' if len(unique_failed) > 20 else ''}")
